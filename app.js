@@ -25,7 +25,7 @@ import {
   getAuth, signInAnonymously, onAuthStateChanged,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
-  getFirestore, collection, doc, addDoc, updateDoc, getDocs, query, orderBy, limit,
+  getFirestore, collection, doc, setDoc, updateDoc, getDocs, query, orderBy, limit,
   serverTimestamp, enableIndexedDbPersistence,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
@@ -482,7 +482,10 @@ async function finalizeEntry(startMs, endMs, place) {
     return;
   }
 
+  const entryId = buildEntryDocId(start, getUsername(), place);
+
   const payload = {
+    entryId, // also stored as a field so it survives into query results / CSV exports
     userId: currentUid,
     username: getUsername(),
     institution: getInstitution(),
@@ -500,7 +503,11 @@ async function finalizeEntry(startMs, endMs, place) {
 
   let docRef;
   try {
-    docRef = await addDoc(collection(db, "queueEvents"), payload);
+    // A readable, custom ID instead of Firestore's random auto-ID — see
+    // buildEntryDocId for why. setDoc with an explicit ID in place of
+    // addDoc is the only change needed to get one.
+    docRef = doc(db, "queueEvents", entryId);
+    await setDoc(docRef, payload);
     localStorage.setItem(LS_LAST_PLACE, place);
   } catch (e) {
     console.error("Failed to save entry:", e);
@@ -591,6 +598,32 @@ function normalizeName(name) {
   return (name || "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+// Turns "Badea Vasile" into "badea-vasile" — used to build readable
+// Firestore document IDs (see buildEntryDocId below).
+function slugify(str) {
+  return (str || "")
+    .toLowerCase()
+    .normalize("NFD").replace(/[̀-ͯ]/g, "") // strip accents
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24) || "unknown";
+}
+
+// Builds a human-readable Firestore document ID instead of relying on
+// Firestore's random auto-ID. Two benefits: (1) since it starts with the
+// zero-padded date and time, the Firebase console's default alphabetical
+// sort becomes a chronological sort; (2) a bad entry is often spottable
+// straight from its ID — wrong name, wrong place, odd time — without
+// opening the document. A short random suffix guards against two entries
+// landing in the exact same minute from the same person/place.
+function buildEntryDocId(start, username, place) {
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp = `${start.getFullYear()}${pad(start.getMonth() + 1)}${pad(start.getDate())}`
+    + `-${pad(start.getHours())}${pad(start.getMinutes())}`;
+  const rand = Math.random().toString(16).slice(2, 6);
+  return `${stamp}_${slugify(username)}_${slugify(place)}_${rand}`;
+}
+
 async function loadLeaderboard() {
   leaderboardList.innerHTML = '<p class="empty-state">Loading…</p>';
   if (!firebaseReady) {
@@ -647,11 +680,11 @@ function renderLeaderboard(ranked) {
 exportBtn.addEventListener("click", () => {
   if (lastLoadedEntries.length === 0) return;
   const cols = [
-    "username", "institution", "locationName", "startTime", "endTime", "waitDurationSeconds",
+    "entryId", "username", "institution", "locationName", "startTime", "endTime", "waitDurationSeconds",
     "temperatureC", "rain", "snow", "fog", "dayOfWeek", "hourOfDay",
   ];
   const rows = lastLoadedEntries.map((e) => [
-    e.username, e.institution, e.locationName, e.startTime, e.endTime, e.waitDurationSeconds,
+    e.entryId, e.username, e.institution, e.locationName, e.startTime, e.endTime, e.waitDurationSeconds,
     e.temperatureC, e.weather?.rain, e.weather?.snow, e.weather?.fog,
     e.dayOfWeek, e.hourOfDay,
   ]);
